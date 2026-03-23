@@ -1,0 +1,304 @@
+import sys
+import numpy as np
+from PyQt5.QtWidgets import (
+    QApplication, QMainWindow, QWidget,
+    QPushButton, QGridLayout, QVBoxLayout,
+    QHBoxLayout, QLabel, QSpinBox, QMessageBox,
+    QLineEdit, QFrame
+)
+
+from astropy.io import fits
+
+from matplotlib.backends.backend_qt5agg import FigureCanvasQTAgg as FigureCanvas
+from matplotlib.figure import Figure
+
+
+FITS_FILE_PATH = "20230705_1448_ba133_30000pkts_ext_hv_600_20kev_spectra.fits"
+
+
+class DetectorGUI(QMainWindow):
+
+    def __init__(self):
+        super().__init__()
+
+        self.setWindowTitle("Detector Pixel Control")
+        self.setGeometry(100, 100, 900, 850)
+
+        self.detector_on = False
+
+        central = QWidget()
+        self.setCentralWidget(central)
+
+        main_layout = QVBoxLayout()
+        central.setLayout(main_layout)
+
+        # -------- CONTROL PANEL --------
+
+        control_layout = QHBoxLayout()
+
+        self.on_button = QPushButton("OFF")
+        self.on_button.setCheckable(True)
+        self.on_button.clicked.connect(self.toggle_detector)
+
+        min_label = QLabel("Min PHA:")
+        self.minpha_box = QSpinBox()
+        self.minpha_box.setRange(0, 4095)
+
+        max_label = QLabel("Max PHA:")
+        self.maxpha_box = QSpinBox()
+        self.maxpha_box.setRange(0, 4095)
+        self.maxpha_box.setValue(4095)
+
+        detid_label = QLabel("Detector ID:")
+        self.detid_box = QSpinBox()
+        self.detid_box.setRange(0, 1)
+
+        pixel_label = QLabel("Pixel:")
+
+        self.pixel_input = QLineEdit()
+        self.pixel_input.setPlaceholderText("e.g. 1-10, 25, 40-50")
+
+        self.pixel_button = QPushButton("Select Pixel")
+        self.pixel_button.clicked.connect(self.select_pixel)
+
+        self.select_all_button = QPushButton("Select All")
+        self.select_all_button.clicked.connect(self.select_all_pixels)
+
+        self.hist_button = QPushButton("Plot Histogram")
+        self.hist_button.clicked.connect(self.plot_histogram)
+
+        self.header_button = QPushButton("Show Headers")
+        self.header_button.clicked.connect(self.show_headers)
+
+        control_layout.addWidget(self.on_button)
+        control_layout.addWidget(min_label)
+        control_layout.addWidget(self.minpha_box)
+        control_layout.addWidget(max_label)
+        control_layout.addWidget(self.maxpha_box)
+        control_layout.addWidget(detid_label)
+        control_layout.addWidget(self.detid_box)
+        control_layout.addWidget(pixel_label)
+        control_layout.addWidget(self.pixel_input)
+        control_layout.addWidget(self.pixel_button)
+        control_layout.addWidget(self.select_all_button)
+        control_layout.addWidget(self.hist_button)
+        control_layout.addWidget(self.header_button)
+
+        main_layout.addLayout(control_layout)
+
+        # -------- MAIN AREA --------
+
+        grid_container = QHBoxLayout()
+        main_layout.addLayout(grid_container)
+
+        # Histogram frame
+        self.hist_frame = QFrame()
+        self.hist_layout = QVBoxLayout()
+        self.hist_frame.setLayout(self.hist_layout)
+
+        grid_container.addWidget(self.hist_frame)
+
+        # Pixel grid
+        self.grid_layout = QGridLayout()
+        self.grid_layout.setHorizontalSpacing(0)
+        self.grid_layout.setVerticalSpacing(0)
+
+        grid_container.addLayout(self.grid_layout)
+        grid_container.addSpacing(120)
+
+        # Matplotlib canvas
+        self.figure = Figure()
+        self.canvas = FigureCanvas(self.figure)
+
+        self.hist_layout.addWidget(self.canvas)
+
+        # Pixel buttons
+        self.pixel_buttons = []
+
+        pixel_id = 0
+
+        for row in range(16):
+            for col in range(16):
+
+                btn = QPushButton(str(pixel_id))
+                btn.setCheckable(True)
+                btn.setFixedSize(40, 40)
+
+                self.grid_layout.addWidget(btn, row, col)
+
+                self.pixel_buttons.append(btn)
+
+                pixel_id += 1
+
+    # -------- DETECTOR POWER --------
+
+    def toggle_detector(self):
+
+        if self.on_button.isChecked():
+            self.detector_on = True
+            self.on_button.setText("ON")
+        else:
+            self.detector_on = False
+            self.on_button.setText("OFF")
+
+    # -------- MULTI PIXEL SELECT --------
+
+    def select_pixel(self):
+
+        text = self.pixel_input.text()
+
+        try:
+
+            pixels = []
+
+            parts = text.split(",")
+
+            for part in parts:
+
+                part = part.strip()
+
+                if "-" in part:
+
+                    start, end = part.split("-")
+
+                    start = int(start)
+                    end = int(end)
+
+                    pixels.extend(range(start, end + 1))
+
+                else:
+
+                    pixels.append(int(part))
+
+            for p in pixels:
+
+                if 0 <= p < 256:
+                    self.pixel_buttons[p].setChecked(True)
+
+        except:
+
+            msg = QMessageBox()
+            msg.setText("Invalid pixel input format")
+            msg.exec_()
+
+    # -------- TOGGLE SELECT ALL --------
+
+    def select_all_pixels(self):
+
+        all_selected = all(btn.isChecked() for btn in self.pixel_buttons)
+
+        if all_selected:
+            for btn in self.pixel_buttons:
+                btn.setChecked(False)
+        else:
+            for btn in self.pixel_buttons:
+                btn.setChecked(True)
+
+    # -------- SHOW FITS HEADERS --------
+
+    def show_headers(self):
+
+        try:
+
+            hdul = fits.open(FITS_FILE_PATH)
+
+            header = hdul[1].header
+
+            header_text = ""
+
+            for key in header.keys():
+                header_text += key + "\n"
+
+            msg = QMessageBox()
+            msg.setWindowTitle("FITS Header Keys")
+            msg.setText(header_text)
+            msg.exec_()
+
+        except Exception as e:
+
+            msg = QMessageBox()
+            msg.setText(str(e))
+            msg.exec_()
+
+    # -------- HISTOGRAM --------
+
+    def plot_histogram(self):
+
+        if not self.detector_on:
+
+            msg = QMessageBox()
+            msg.setText("Turn the detector ON first")
+            msg.exec_()
+            return
+
+        minpha = self.minpha_box.value()
+        maxpha = self.maxpha_box.value()
+        detid = self.detid_box.value()
+
+        if minpha > maxpha:
+
+            msg = QMessageBox()
+            msg.setText("Min PHA cannot be greater than Max PHA")
+            msg.exec_()
+            return
+
+        selected_pixels = []
+
+        for i, btn in enumerate(self.pixel_buttons):
+            if btn.isChecked():
+                selected_pixels.append(i)
+
+        if len(selected_pixels) == 0:
+
+            msg = QMessageBox()
+            msg.setText("Select at least one pixel")
+            msg.exec_()
+            return
+
+        hdul = fits.open(FITS_FILE_PATH)
+        data = hdul[1].data
+
+        pha = data["pha"]
+        det = data["detid"]
+        pix = data["pixid"]
+
+        mask = (
+            (det == detid) &
+            (pha >= minpha) &
+            (pha <= maxpha) &
+            (np.isin(pix, selected_pixels))
+        )
+
+        filtered_pha = pha[mask]
+
+        if len(filtered_pha) == 0:
+
+            msg = QMessageBox()
+            msg.setText("No events found with current settings")
+            msg.exec_()
+            return
+
+        # -------- DRAW HISTOGRAM --------
+
+        self.figure.clear()
+
+        ax = self.figure.add_subplot(111)
+
+        ax.hist(filtered_pha, bins=100)
+
+        ax.set_xlabel("PHA Channel")
+        ax.set_ylabel("Counts")
+        ax.set_title(f"PHA Spectrum | Detector {detid}")
+
+        self.canvas.draw_idle()
+        self.canvas.flush_events()
+
+
+if __name__ == "__main__":
+
+    app = QApplication(sys.argv)
+
+    window = DetectorGUI()
+    window.show()
+
+    sys.exit(app.exec_())

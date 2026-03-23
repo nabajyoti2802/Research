@@ -1,0 +1,44 @@
+import sys
+from PyQt5.QtCore import Qt
+from PyQt5.QtWidgets import QApplication,QWidget,QPushButton,QMainWindow,QSlider
+""""Main"""
+# class Mainwindow:
+#     def __init__(self):
+#         super().__init__()
+#         self.setwindowTitle("My Window")
+#         self.setGeometry(7,3,300,300)
+
+
+# def main():
+#     app=QApplication(sys.argv)
+#     window= QMainWindow()
+#     window.show()
+#     sys.exit(app.exec_())
+
+# main()
+""""SLIDER"""
+def resp(data):
+    print("slider moved to",data)
+
+app=QApplication(sys.argv)
+slider=QSlider(Qt.Horizontal)
+slider.setGeometry(60,60,100,30)
+slider.setMinimum(1)
+slider.setMaximum(100)
+slider.setValue(25)
+
+slider.valueChanged.connect(resp)
+slider.show()
+app.exec()
+
+"""BUTTON"""
+
+# def on_clicked(data):
+#     print("You Clicked",data)
+
+# app=QApplication(sys.argv)
+# butn=QPushButton("Click")
+# butn.setCheckable(True)
+# butn.clicked.connect(on_clicked)
+# butn.show()
+# app.exec()    

@@ -1,0 +1,397 @@
+import sys
+import numpy as np
+
+from PyQt5.QtWidgets import (
+    QApplication, QMainWindow, QWidget,
+    QPushButton, QGridLayout, QVBoxLayout,
+    QHBoxLayout, QLabel, QSpinBox, QMessageBox,
+    QLineEdit, QFrame, QFileDialog
+)
+
+from astropy.io import fits
+
+from matplotlib.backends.backend_qt5agg import FigureCanvasQTAgg as FigureCanvas
+from matplotlib.figure import Figure
+
+
+FITS_FILE_PATH = "FITS Files/20230705_1448_ba133_30000pkts_ext_hv_600_20kev_spectra.fits"
+
+
+class DetectorGUI(QMainWindow):
+
+    def __init__(self):
+        super().__init__()
+
+        self.setWindowTitle("Detector Pixel Control")
+        self.setGeometry(100, 100, 900, 850)
+
+        self.last_hist_pixels = set()
+        self.last_hist_counts = None
+        self.last_hist_bins = None
+
+        central = QWidget()
+        self.setCentralWidget(central)
+
+        main_layout = QVBoxLayout()
+        central.setLayout(main_layout)
+
+        control_layout = QHBoxLayout()
+
+        min_label = QLabel("Min PHA:")
+        self.minpha_box = QSpinBox()
+        self.minpha_box.setRange(0, 4095)
+
+        max_label = QLabel("Max PHA:")
+        self.maxpha_box = QSpinBox()
+        self.maxpha_box.setRange(0, 4095)
+        self.maxpha_box.setValue(4095)
+
+        detid_label = QLabel("Detector ID:")
+        self.detid_box = QSpinBox()
+        self.detid_box.setRange(0, 1)
+
+        bins_label = QLabel("Bins:")
+        self.bins_box = QSpinBox()
+        self.bins_box.setRange(1, 500)
+        self.bins_box.setValue(32)
+
+        self.hist_button = QPushButton("Plot Histogram")
+        self.hist_button.clicked.connect(self.plot_histogram)
+
+        self.save_hist_button = QPushButton("Save Histogram")
+        self.save_hist_button.clicked.connect(self.save_histogram)
+
+        self.save_csv_button = QPushButton("Save Spectrum CSV")
+        self.save_csv_button.clicked.connect(self.save_spectrum_csv)
+
+        pixel_label = QLabel("Pixel:")
+
+        self.pixel_input = QLineEdit()
+        self.pixel_input.setPlaceholderText("e.g. 1-10, 25, 40-50")
+
+        self.pixel_button = QPushButton("Select Pixel")
+        self.pixel_button.clicked.connect(self.select_pixel)
+
+        self.select_all_button = QPushButton("Select All")
+        self.select_all_button.clicked.connect(self.select_all_pixels)
+
+        self.header_button = QPushButton("Show Headers")
+        self.header_button.clicked.connect(self.show_headers)
+
+        control_layout.addWidget(min_label)
+        control_layout.addWidget(self.minpha_box)
+
+        control_layout.addWidget(max_label)
+        control_layout.addWidget(self.maxpha_box)
+
+        control_layout.addWidget(detid_label)
+        control_layout.addWidget(self.detid_box)
+
+        control_layout.addWidget(bins_label)
+        control_layout.addWidget(self.bins_box)
+
+        control_layout.addWidget(self.hist_button)
+        control_layout.addWidget(self.save_hist_button)
+        control_layout.addWidget(self.save_csv_button)
+
+        control_layout.addWidget(pixel_label)
+        control_layout.addWidget(self.pixel_input)
+
+        control_layout.addWidget(self.pixel_button)
+        control_layout.addWidget(self.select_all_button)
+        control_layout.addWidget(self.header_button)
+
+        main_layout.addLayout(control_layout)
+
+        grid_container = QHBoxLayout()
+        main_layout.addLayout(grid_container)
+
+        self.hist_frame = QFrame()
+        self.hist_layout = QVBoxLayout()
+        self.hist_frame.setLayout(self.hist_layout)
+
+        grid_container.addWidget(self.hist_frame)
+
+        self.grid_layout = QGridLayout()
+        self.grid_layout.setHorizontalSpacing(0)
+        self.grid_layout.setVerticalSpacing(0)
+
+        grid_container.addLayout(self.grid_layout)
+        grid_container.addSpacing(120)
+
+        self.figure = Figure()
+        self.canvas = FigureCanvas(self.figure)
+
+        self.hist_layout.addWidget(self.canvas)
+
+        # New rectangular display window below histogram
+        self.pixel_display_label = QLabel("Pixels in plot: None")
+        self.pixel_display_label.setFrameStyle(QFrame.StyledPanel | QFrame.Sunken)
+        self.pixel_display_label.setWordWrap(True)
+        self.pixel_display_label.setStyleSheet("background-color: white; padding: 5px; font-family: monospace;")
+        self.pixel_display_label.setMinimumHeight(40)
+        self.hist_layout.addWidget(self.pixel_display_label)
+
+        self.pixel_buttons = []
+
+        pixel_id = 0
+
+        for row in range(16):
+            for col in range(16):
+
+                btn = QPushButton(str(pixel_id))
+                btn.setCheckable(True)
+                btn.setFixedSize(40, 40)
+
+                btn.clicked.connect(self.update_pixel_color)
+
+                self.grid_layout.addWidget(btn, row, col)
+
+                self.pixel_buttons.append(btn)
+
+                pixel_id += 1
+
+    def update_pixel_color(self):
+
+        current_selected = {
+            i for i, btn in enumerate(self.pixel_buttons) if btn.isChecked()
+        }
+
+        for i, btn in enumerate(self.pixel_buttons):
+
+            if i in current_selected and i in self.last_hist_pixels:
+                btn.setStyleSheet("background-color:lightgreen")
+
+            elif i in current_selected and i not in self.last_hist_pixels:
+                btn.setStyleSheet("background-color:lightblue")
+
+            elif i not in current_selected and i in self.last_hist_pixels:
+                btn.setStyleSheet("background-color:salmon")
+
+            else:
+                btn.setStyleSheet("")
+
+    def select_pixel(self):
+
+        text = self.pixel_input.text()
+
+        try:
+
+            pixels = []
+
+            parts = text.split(",")
+
+            for part in parts:
+
+                part = part.strip()
+
+                if "-" in part:
+
+                    start, end = part.split("-")
+
+                    start = int(start)
+                    end = int(end)
+
+                    pixels.extend(range(start, end + 1))
+
+                else:
+
+                    pixels.append(int(part))
+
+            for p in pixels:
+
+                if 0 <= p < 256:
+                    self.pixel_buttons[p].setChecked(True)
+
+            self.update_pixel_color()
+
+        except:
+
+            msg = QMessageBox()
+            msg.setText("Invalid pixel input format")
+            msg.exec_()
+
+    def select_all_pixels(self):
+
+        all_selected = all(btn.isChecked() for btn in self.pixel_buttons)
+
+        for btn in self.pixel_buttons:
+            btn.setChecked(not all_selected)
+
+        self.update_pixel_color()
+
+    def show_headers(self):
+
+        try:
+
+            with fits.open(FITS_FILE_PATH) as hdul:
+
+                columns = hdul[1].columns
+
+                header_text = ""
+
+                for col in columns:
+                    header_text += col.name + "\n"
+
+                msg = QMessageBox()
+                msg.setWindowTitle("FITS Table Headers")
+                msg.setText(header_text)
+                msg.exec_()
+
+        except Exception as e:
+
+            msg = QMessageBox()
+            msg.setText(str(e))
+            msg.exec_()
+
+    def format_pixel_ranges(self, pixels):
+
+        if not pixels:
+            return "None"
+            
+        pixels = sorted(pixels)
+
+        ranges = []
+        start = pixels[0]
+        prev = pixels[0]
+
+        for p in pixels[1:]:
+
+            if p == prev + 1:
+                prev = p
+            else:
+                if start == prev:
+                    ranges.append(f"{start}")
+                else:
+                    ranges.append(f"{start}-{prev}")
+
+                start = p
+                prev = p
+
+        if start == prev:
+            ranges.append(f"{start}")
+        else:
+            ranges.append(f"{start}-{prev}")
+
+        return ",".join(ranges)
+
+    def save_histogram(self):
+
+        if not self.last_hist_pixels:
+            QMessageBox().setText("Plot histogram first").exec_()
+            return
+
+        detid = self.detid_box.value()
+        minpha = self.minpha_box.value()
+        maxpha = self.maxpha_box.value()
+        bins = self.bins_box.value()
+
+        pixel_text = self.format_pixel_ranges(list(self.last_hist_pixels))
+
+        default_name = f"det{detid}_pixels_{pixel_text}_minPHA{minpha}_maxPHA{maxpha}_bins{bins}.png"
+
+        filename, _ = QFileDialog.getSaveFileName(self, "Save Histogram", default_name, "PNG Files (*.png)")
+
+        if filename:
+            self.figure.savefig(filename, dpi=300)
+
+    def save_spectrum_csv(self):
+
+        if self.last_hist_counts is None:
+            QMessageBox().setText("Plot histogram first").exec_()
+            return
+
+        detid = self.detid_box.value()
+        minpha = self.minpha_box.value()
+        maxpha = self.maxpha_box.value()
+        bins = self.bins_box.value()
+
+        pixel_text = self.format_pixel_ranges(list(self.last_hist_pixels))
+
+        default_name = f"det{detid}_pixels_{pixel_text}_minPHA{minpha}_maxPHA{maxpha}_bins{bins}.csv"
+
+        filename, _ = QFileDialog.getSaveFileName(self, "Save Spectrum CSV", default_name, "CSV Files (*.csv)")
+
+        if filename:
+
+            with open(filename, "w") as f:
+
+                f.write("Bin_Start,Bin_End,Counts\n")
+
+                for i in range(len(self.last_hist_counts)):
+
+                    start = self.last_hist_bins[i]
+                    end = self.last_hist_bins[i+1]
+                    count = self.last_hist_counts[i]
+
+                    f.write(f"{start},{end},{int(count)}\n")
+
+    def plot_histogram(self):
+
+        minpha = self.minpha_box.value()
+        maxpha = self.maxpha_box.value()
+        detid = self.detid_box.value()
+        bins = self.bins_box.value()
+
+        if minpha > maxpha:
+            QMessageBox().setText("Min PHA cannot be greater than Max PHA").exec_()
+            return
+
+        selected_pixels = [i for i,btn in enumerate(self.pixel_buttons) if btn.isChecked()]
+
+        if len(selected_pixels) == 0:
+            QMessageBox().setText("Select at least one pixel").exec_()
+            return
+
+        with fits.open(FITS_FILE_PATH) as hdul:
+
+            data = hdul[1].data
+
+            pha = data["PHA"]
+            det = data["DETID"]
+            pix = data["PIXID"]
+
+            mask = (
+                (det == detid) &
+                (pha >= minpha) &
+                (pha <= maxpha) &
+                (np.isin(pix, selected_pixels))
+            )
+
+            filtered_pha = pha[mask]
+
+        if len(filtered_pha) == 0:
+            QMessageBox().setText("No events found with current settings").exec_()
+            return
+
+        self.figure.clear()
+
+        ax = self.figure.add_subplot(111)
+
+        counts, bins_edges, _ = ax.hist(filtered_pha, bins=bins)
+
+        self.last_hist_counts = counts
+        self.last_hist_bins = bins_edges
+
+        ax.set_xlabel("PHA Channel")
+        ax.set_ylabel("Counts")
+        ax.set_title(f"PHA Spectrum | Detector {detid}")
+
+        self.canvas.draw_idle()
+
+        self.last_hist_pixels = set(selected_pixels)
+
+        # Update the display window with the pixel list
+        self.pixel_display_label.setText(f"Pixels in plot: {self.format_pixel_ranges(selected_pixels)}")
+
+        self.update_pixel_color()
+
+
+if __name__ == "__main__":
+
+    app = QApplication(sys.argv)
+
+    window = DetectorGUI()
+    window.show()
+
+    sys.exit(app.exec_())
